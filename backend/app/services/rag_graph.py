@@ -30,12 +30,14 @@ def run_rag_stream(
     history = history or []
     search_q = build_search_query(question, history)
     filter_q = f"{question} {search_q}".strip()
+    # 有上文时按「追问+上文」排序，避免只用「那它的薪资怎么样」把真正含薪资的片段挤掉
+    rank_q = search_q if history else question
     context, sources = retrieve_context(
         tenant_id,
         kb_ids,
         search_q,
         filter_question=filter_q,
-        rank_question=question,
+        rank_question=rank_q,
     )
     if not sources and search_q != question:
         context, sources = retrieve_context(
@@ -43,7 +45,7 @@ def run_rag_stream(
             kb_ids,
             question,
             filter_question=filter_q,
-            rank_question=question,
+            rank_question=rank_q,
         )
 
     from_kb = bool(sources) and bool((context or "").strip())

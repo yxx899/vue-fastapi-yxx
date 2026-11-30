@@ -44,6 +44,7 @@ _STOPWORDS = {
     "问题",
     "多少",
     "怎样",
+    "怎么样",
     "为何",
     "因为",
     "所以",
@@ -63,6 +64,12 @@ _STOPWORDS = {
     "现在",
     "目前",
     "一下",
+    "它的",
+    "那它",
+    "那么",
+    "还有",
+    "是不是",
+    "有没有",
 }
 
 # 单独出现时区分度太低，不能只靠这些词判定「相关」
@@ -169,20 +176,55 @@ def _primary_excerpt(ranked: list[dict], limit: int = 2400) -> str:
 
 
 def _strong_terms(question: str) -> list[str]:
-    """用于判定相关性的较强关键词（长词 / 英文优先）。"""
-    terms = _meaningful_terms(question)
-    strong = []
-    for t in terms:
-        if t in _WEAK_TERMS or t in _STOPWORDS:
+    """用于判定相关性的较强关键词（主题词优先，避免整句/噪声二元组）。"""
+    return _search_terms(question)
+
+
+def _search_terms(question: str) -> list[str]:
+    """供 SQL 关键词检索与相关性打分：优先重要短词与完整短语，不把整句切碎噪声放前面。"""
+    q = (question or "").strip()
+    if not q:
+        return []
+    picked: list[str] = []
+    seen: set[str] = set()
+
+    def add(t: str) -> None:
+        t = (t or "").strip().lower()
+        if not t or t in seen or t in _STOPWORDS or t in _WEAK_TERMS:
+            return
+        if len(t) < 2:
+            return
+        seen.add(t)
+        picked.append(t)
+
+    # 1) 文档高频主题短词（薪资/技能等）——追问命中关键
+    for t in _IMPORTANT_SHORT:
+        if t in q:
+            add(t)
+
+    # 2) 英文词
+    for t in re.findall(r"[a-z][a-z0-9_-]{1,}", q.lower()):
+        add(t)
+
+    # 3) 连续中文短语（2～12 字），不再滑窗切成「那它的薪资怎么样」这种假长词优先
+    for run in re.findall(r"[\u4e00-\u9fff]{2,12}", q):
+        if run in _STOPWORDS or run in _WEAK_TERMS:
             continue
-        if (
-            len(t) >= 3
-            or t in _IMPORTANT_SHORT
-            or re.fullmatch(r"[a-z][a-z0-9_-]{1,}", t)
-        ):
-            strong.append(t)
-    # 长短语优先
-    return sorted(set(strong), key=len, reverse=True)
+        # 整句疑问尾巴太长且无信息量时跳过
+        if len(run) >= 8 and not any(k in run for k in _IMPORTANT_SHORT):
+            # 仍保留其中的重要短词；长串本身不进检索
+            continue
+        add(run)
+
+    # 4) 兜底：meaningful_terms 里较长的实词
+    for t in _meaningful_terms(q):
+        if t in _IMPORTANT_SHORT or len(t) >= 4:
+            add(t)
+
+    # 重要短词置顶，其余按长度降序，便于 [:N] 截断时仍保住「薪资」
+    important = [t for t in picked if t in _IMPORTANT_SHORT]
+    others = sorted([t for t in picked if t not in _IMPORTANT_SHORT], key=len, reverse=True)
+    return important + others
 
 
 def _filter_relevant(sources: list[dict], question: str) -> list[dict]:
@@ -190,8 +232,9 @@ def _filter_relevant(sources: list[dict], question: str) -> list[dict]:
     if not sources:
         return []
     terms = _meaningful_terms(question)
-    strong = _strong_terms(question)
-    if not terms:
+    strong = _search_terms(question)
+    important = [t for t in strong if t in _IMPORTANT_SHORT]
+    if not terms and not strong:
         return []
 
     max_dist = settings.rag_max_distance
@@ -200,32 +243,33 @@ def _filter_relevant(sources: list[dict], question: str) -> list[dict]:
     for s in sources:
         text = (s.get("snippet") or "").lower()
         hits = [t for t in terms if t in text]
-        if not hits:
-            continue
         strong_hits = [t for t in strong if t in text]
-        # 至少命中一个强词；否则弱词再多也不算相关
+        important_hits = [t for t in important if t in text]
+        # 至少命中一个检索强词；否则弱词再多也不算相关
         if not strong_hits:
             continue
         dist = s.get("distance")
         if use_distance and dist is not None and dist > max_dist:
             continue
         item = dict(s)
-        item["lex_hits"] = len(hits) + len(strong_hits) * 3
+        # 主题短词加权更高，避免「怎么样」类噪声片段压过真文档
+        item["lex_hits"] = len(hits) + len(strong_hits) * 3 + len(important_hits) * 8
         kept.append(item)
 
     if not kept:
         return []
     kept.sort(key=lambda x: (-int(x.get("lex_hits") or 0), x.get("distance") or 1.0))
-    # 弱相关（只撞到个别词）当作未命中，避免教学示例等误引
     top = int(kept[0].get("lex_hits") or 0)
-    if top < 8:
+    # 命中「薪资」等主题词时门槛放宽；否则仍要求更高重合，防误引
+    min_score = 4 if any(t in (kept[0].get("snippet") or "") for t in _IMPORTANT_SHORT) else 8
+    if top < min_score:
         return []
     return kept
 
 
 def _keyword_sources(tenant_id: int, kb_ids: list[int], question: str, *, limit: int = 8) -> list[dict]:
     """数据库关键词检索，弥补 mock 向量不准的问题。"""
-    strong = _strong_terms(question)
+    strong = _search_terms(question)
     if not strong or not kb_ids:
         return []
     from sqlalchemy import or_
@@ -235,7 +279,9 @@ def _keyword_sources(tenant_id: int, kb_ids: list[int], question: str, *, limit:
 
     db = SessionLocal()
     try:
-        conds = [DocumentChunk.content.contains(t) for t in strong[:5]]
+        # 重要短词优先，避免「那它的薪资怎么样」整句占满前 5 个导致「薪资」搜不到
+        search_keys = strong[:8]
+        conds = [DocumentChunk.content.contains(t) for t in search_keys]
         rows = (
             db.query(DocumentChunk, Document.filename)
             .join(Document, DocumentChunk.document_id == Document.id)
@@ -245,7 +291,7 @@ def _keyword_sources(tenant_id: int, kb_ids: list[int], question: str, *, limit:
                 or_(*conds),
             )
             .order_by(DocumentChunk.id.asc())
-            .limit(limit * 3)
+            .limit(limit * 4)
             .all()
         )
         out: list[dict] = []
@@ -257,6 +303,7 @@ def _keyword_sources(tenant_id: int, kb_ids: list[int], question: str, *, limit:
             seen.add(sn)
             text_l = sn.lower()
             strong_hits = [t for t in strong if t in text_l or t in sn]
+            important_hits = [t for t in strong_hits if t in _IMPORTANT_SHORT]
             if not strong_hits:
                 continue
             out.append(
@@ -265,12 +312,14 @@ def _keyword_sources(tenant_id: int, kb_ids: list[int], question: str, *, limit:
                     "snippet": sn[:1200],
                     "chunk_index": chunk.chunk_index,
                     "distance": 0.01,
-                    "lex_hits": len(strong_hits) * 4,
+                    "lex_hits": len(strong_hits) * 4 + len(important_hits) * 8,
                 }
             )
             if len(out) >= limit:
                 break
-        return out
+        # 有主题命中时优先返回这些片段
+        out.sort(key=lambda x: -int(x.get("lex_hits") or 0))
+        return out[:limit]
     finally:
         db.close()
 
@@ -287,8 +336,9 @@ def build_search_query(question: str, history: list[dict] | None = None) -> str:
     ][-2:]
     if not prev_users:
         return q
-    # 当前问句放前面，避免被上文「技能」等词抢走排序
-    merged = " ".join([q, *prev_users])
+    # 当前问句主题词 + 上文问句，避免只靠「那它的」搜不到
+    topic = " ".join(_search_terms(q)[:6])
+    merged = " ".join(x for x in [q, topic, *prev_users] if x)
     return merged[:500]
 
 

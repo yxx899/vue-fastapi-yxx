@@ -31,9 +31,10 @@
             <span class="answer-preview">{{ row.answer_preview || '—' }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="反馈" width="80">
+        <el-table-column label="反馈" width="120">
           <template #default="{ row }">
-            {{ feedbackText(row.feedback) }}
+            <div>{{ feedbackText(row.feedback) }}</div>
+            <div v-if="row.feedback === -1 && row.feedback_reason" class="reason-preview">{{ row.feedback_reason }}</div>
           </template>
         </el-table-column>
         <el-table-column prop="session_title" label="所属会话" width="120" />
@@ -62,6 +63,9 @@
         <el-descriptions-item label="所属会话">{{ current.session_title || '—' }}</el-descriptions-item>
         <el-descriptions-item label="提问时间">{{ current.created_at }}</el-descriptions-item>
         <el-descriptions-item label="反馈">{{ feedbackText(current.feedback) }}</el-descriptions-item>
+        <el-descriptions-item v-if="current.feedback === -1 && current.feedback_reason" label="无用原因">
+          {{ current.feedback_reason }}
+        </el-descriptions-item>
         <el-descriptions-item label="问题">{{ current.question }}</el-descriptions-item>
       </el-descriptions>
       <div class="block-title">回答</div>
@@ -149,6 +153,15 @@ onMounted(load)
 .answer-preview {
   color: #64748b;
   font-size: 13px;
+}
+.reason-preview {
+  margin-top: 2px;
+  font-size: 12px;
+  color: #94a3b8;
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .block-title {
   margin: 16px 0 8px;

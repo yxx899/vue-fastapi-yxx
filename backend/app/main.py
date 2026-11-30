@@ -41,10 +41,25 @@ def _migrate_tenant_columns():
             conn.execute(text("ALTER TABLE tenants ADD COLUMN features_json TEXT"))
 
 
+def _migrate_feedback_reason_columns():
+    """为消息与审计日志补反馈原因字段。"""
+    from sqlalchemy import inspect, text
+
+    insp = inspect(engine)
+    with engine.begin() as conn:
+        for table in ("chat_messages", "qa_logs"):
+            if table not in insp.get_table_names():
+                continue
+            cols = {c["name"] for c in insp.get_columns(table)}
+            if "feedback_reason" not in cols:
+                conn.execute(text(f"ALTER TABLE {table} ADD COLUMN feedback_reason TEXT"))
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     Base.metadata.create_all(bind=engine)
     _migrate_tenant_columns()
+    _migrate_feedback_reason_columns()
     Path(settings.upload_dir).mkdir(parents=True, exist_ok=True)
     Path(settings.chroma_persist_dir).mkdir(parents=True, exist_ok=True)
     seed_platform_admin()

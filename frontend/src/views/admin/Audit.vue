@@ -31,9 +31,10 @@
           <span class="answer-preview">{{ row.answer_preview || preview(row.answer) }}</span>
         </template>
       </el-table-column>
-      <el-table-column prop="feedback" label="反馈" width="80">
+      <el-table-column prop="feedback" label="反馈" width="90">
         <template #default="{ row }">
-          {{ feedbackText(row.feedback) }}
+          <div>{{ feedbackText(row.feedback) }}</div>
+          <div v-if="row.feedback === -1 && row.feedback_reason" class="reason-preview">{{ row.feedback_reason }}</div>
         </template>
       </el-table-column>
       <el-table-column prop="created_at" label="时间" width="180" />
@@ -60,6 +61,10 @@
         <el-descriptions-item label="知识库 ID">{{ current.kb_ids || '—' }}</el-descriptions-item>
         <el-descriptions-item label="提问时间">{{ current.created_at }}</el-descriptions-item>
         <el-descriptions-item label="用户问题">{{ current.question }}</el-descriptions-item>
+        <el-descriptions-item label="反馈">{{ feedbackText(current.feedback) }}</el-descriptions-item>
+        <el-descriptions-item v-if="current.feedback === -1 && current.feedback_reason" label="无用原因">
+          {{ current.feedback_reason }}
+        </el-descriptions-item>
       </el-descriptions>
       <div class="block-title">AI 回答</div>
       <div class="answer-box">{{ current.answer || '（无回答内容）' }}</div>
@@ -321,4 +326,14 @@ watch(() => route.query, () => {
 .sources { margin: 0; padding-left: 20px; color: var(--color-text-muted); }
 .sources li { margin-bottom: 8px; }
 .answer-preview { color: var(--color-text-muted); }
+.reason-preview {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--color-text-muted);
+  line-height: 1.3;
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 </style>

@@ -75,6 +75,7 @@ def qa_logs(
                 "answer_preview": (i.answer or "")[:120].replace("\n", " "),
                 "sources_json": i.sources_json,
                 "feedback": i.feedback,
+                "feedback_reason": getattr(i, "feedback_reason", None),
                 "created_at": i.created_at.isoformat(),
             }
             for i in items
@@ -88,9 +89,20 @@ def export_logs(ctx: TenantUserContext = Depends(require_admin_feature("audit"))
     items = db.query(QALog).filter(QALog.tenant_id == ctx.tenant.id).order_by(QALog.id.desc()).limit(5000).all()
     buf = io.StringIO()
     writer = csv.writer(buf)
-    writer.writerow(["id", "user_id", "kb_ids", "question", "answer", "feedback", "created_at"])
+    writer.writerow(["id", "user_id", "kb_ids", "question", "answer", "feedback", "feedback_reason", "created_at"])
     for i in items:
-        writer.writerow([i.id, i.user_id, i.kb_ids, i.question, i.answer, i.feedback, i.created_at.isoformat()])
+        writer.writerow(
+            [
+                i.id,
+                i.user_id,
+                i.kb_ids,
+                i.question,
+                i.answer,
+                i.feedback,
+                getattr(i, "feedback_reason", None) or "",
+                i.created_at.isoformat(),
+            ]
+        )
     buf.seek(0)
     return StreamingResponse(
         iter([buf.getvalue()]),

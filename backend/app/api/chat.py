@@ -44,6 +44,7 @@ class MessageOut(BaseModel):
     content: str
     sources: list | None
     feedback: int | None
+    feedback_reason: str | None = None
     created_at: str
 
 
@@ -55,6 +56,7 @@ class ChatIn(BaseModel):
 
 class FeedbackIn(BaseModel):
     feedback: int = Field(ge=-1, le=1)
+    reason: str | None = Field(default=None, max_length=500)
 
 
 def _parse_kb_ids(raw: str) -> list[int]:
@@ -240,6 +242,7 @@ def my_qa_history(
                 "answer": answer,
                 "answer_preview": preview,
                 "feedback": am.feedback if am else None,
+                "feedback_reason": getattr(am, "feedback_reason", None) if am else None,
                 "created_at": um.created_at.isoformat(),
             }
         )
@@ -320,6 +323,7 @@ def list_messages(session_id: int, ctx: TenantUserContext = Depends(get_current_
                 content=text,
                 sources=sources,
                 feedback=m.feedback,
+                feedback_reason=getattr(m, "feedback_reason", None),
                 created_at=m.created_at.isoformat(),
             )
         )
@@ -508,7 +512,13 @@ def message_feedback(
     session = db.query(ChatSession).filter(ChatSession.id == msg.session_id).first()
     if not session or session.user_id != ctx.user.id:
         raise HTTPException(status_code=403, detail="无权限")
+    reason = (body.reason or "").strip() or None
+    if body.feedback == -1 and not reason:
+        raise HTTPException(status_code=400, detail="请说明觉得无用的原因")
+    if body.feedback != -1:
+        reason = None
     msg.feedback = body.feedback
+    msg.feedback_reason = reason
     if msg.role == "assistant":
         prev_user = (
             db.query(ChatMessage)
@@ -529,5 +539,6 @@ def message_feedback(
             )
             if log:
                 log.feedback = body.feedback
+                log.feedback_reason = reason
     db.commit()
-    return {"message": "感谢反馈"}
+    return {"message": "感谢反馈", "feedback": body.feedback, "feedback_reason": reason}

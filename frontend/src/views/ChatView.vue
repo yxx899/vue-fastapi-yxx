@@ -154,6 +154,7 @@
               <div v-if="m.role === 'assistant' && m.id && !String(m.id).startsWith('temp')" class="feedback">
                 <el-button size="small" :type="m.feedback === 1 ? 'primary' : 'default'" @click="feedback(m, 1)">有用</el-button>
                 <el-button size="small" :type="m.feedback === -1 ? 'danger' : 'default'" @click="feedback(m, -1)">无用</el-button>
+                <p v-if="m.feedback === -1 && m.feedback_reason" class="feedback-reason">问题：{{ m.feedback_reason }}</p>
               </div>
             </div>
           </div>
@@ -177,6 +178,32 @@
         </el-card>
       </el-col>
     </el-row>
+
+    <el-dialog v-model="badDialogVisible" title="哪里觉得无用？" width="460px" destroy-on-close @closed="resetBadDialog">
+      <p class="bad-dialog-tip">选择原因或补充说明，方便我们改进回答质量。</p>
+      <div class="bad-reason-tags">
+        <el-check-tag
+          v-for="tag in BAD_REASON_TAGS"
+          :key="tag"
+          :checked="badSelectedTags.includes(tag)"
+          @change="(checked) => toggleBadTag(tag, checked)"
+        >
+          {{ tag }}
+        </el-check-tag>
+      </div>
+      <el-input
+        v-model="badReasonExtra"
+        type="textarea"
+        :rows="3"
+        maxlength="300"
+        show-word-limit
+        placeholder="也可以补充具体问题，例如：希望补充哪方面信息"
+      />
+      <template #footer>
+        <el-button @click="badDialogVisible = false">取消</el-button>
+        <el-button type="danger" :loading="badSubmitting" @click="submitBadFeedback">提交</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -188,6 +215,12 @@ import { Collection, MoreFilled, Plus } from '@element-plus/icons-vue'
 import http, { formatApiError } from '../api/http'
 
 const route = useRoute()
+const BAD_REASON_TAGS = ['答非所问', '信息不准确', '内容不完整', '没有依据/引用不准', '过时或与制度不符', '其他']
+const badDialogVisible = ref(false)
+const badSelectedTags = ref([])
+const badReasonExtra = ref('')
+const badSubmitting = ref(false)
+const badTargetMessage = ref(null)
 
 function formatSessionTime(s) {
   const raw = s.updated_at || s.created_at
@@ -285,10 +318,66 @@ async function deleteSession(id) {
   loadSessions()
 }
 
+function resetBadDialog() {
+  badSelectedTags.value = []
+  badReasonExtra.value = ''
+  badTargetMessage.value = null
+  badSubmitting.value = false
+}
+
+function toggleBadTag(tag, checked) {
+  if (checked) {
+    if (!badSelectedTags.value.includes(tag)) badSelectedTags.value.push(tag)
+  } else {
+    badSelectedTags.value = badSelectedTags.value.filter((t) => t !== tag)
+  }
+}
+
+function openBadFeedback(m) {
+  badTargetMessage.value = m
+  badSelectedTags.value = []
+  badReasonExtra.value = m.feedback_reason || ''
+  badDialogVisible.value = true
+}
+
+async function submitBadFeedback() {
+  const m = badTargetMessage.value
+  if (!m) return
+  const parts = [...badSelectedTags.value]
+  const extra = badReasonExtra.value.trim()
+  if (extra) parts.push(extra)
+  const reason = parts.join('；').trim()
+  if (!reason) {
+    ElMessage.warning('请至少选择一个原因或填写说明')
+    return
+  }
+  badSubmitting.value = true
+  try {
+    await http.post(`/chat/messages/${m.id}/feedback`, { feedback: -1, reason })
+    m.feedback = -1
+    m.feedback_reason = reason
+    badDialogVisible.value = false
+    ElMessage.success('已记录问题，感谢反馈')
+  } catch (e) {
+    ElMessage.error(formatApiError(e, '提交失败'))
+  } finally {
+    badSubmitting.value = false
+  }
+}
+
 async function feedback(m, v) {
-  await http.post(`/chat/messages/${m.id}/feedback`, { feedback: v })
-  m.feedback = v
-  ElMessage.success('感谢反馈')
+  if (v === -1) {
+    openBadFeedback(m)
+    return
+  }
+  try {
+    await http.post(`/chat/messages/${m.id}/feedback`, { feedback: 1 })
+    m.feedback = 1
+    m.feedback_reason = null
+    ElMessage.success('感谢反馈')
+  } catch (e) {
+    ElMessage.error(formatApiError(e, '提交失败'))
+  }
 }
 
 function abortStream() {
@@ -305,7 +394,7 @@ async function send() {
   const q = question.value
   question.value = ''
   messages.value.push({ id: `temp-u-${Date.now()}`, role: 'user', content: q })
-  const assistant = { id: `temp-a-${Date.now()}`, role: 'assistant', content: '', sources: [], feedback: null }
+  const assistant = { id: `temp-a-${Date.now()}`, role: 'assistant', content: '', sources: [], feedback: null, feedback_reason: null }
   messages.value.push(assistant)
   scrollBottom()
 
@@ -714,6 +803,24 @@ watch(
 }
 .feedback {
   margin-top: 6px;
+}
+.feedback-reason {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: var(--color-text-muted);
+  max-width: 92%;
+  line-height: 1.4;
+}
+.bad-dialog-tip {
+  margin: 0 0 12px;
+  color: var(--color-text-muted);
+  font-size: 13px;
+}
+.bad-reason-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
 }
 .row {
   display: flex;
