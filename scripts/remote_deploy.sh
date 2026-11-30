@@ -85,8 +85,24 @@ fi
 nginx -t
 systemctl reload nginx || systemctl restart nginx
 systemctl restart kb
-sleep 4
 systemctl is-active kb
-curl -sfS http://127.0.0.1:8000/api/health
-echo
+
+# 后端冷启动可能超过几秒，重试健康检查，避免 CI 误报失败
+echo "==> waiting for backend health..."
+ok=0
+for i in 1 2 3 4 5 6 7 8 9 10; do
+  if curl -sfS http://127.0.0.1:8000/api/health; then
+    echo
+    ok=1
+    break
+  fi
+  echo "health not ready yet ($i/10), retry in 3s..."
+  sleep 3
+done
+if [[ "$ok" -ne 1 ]]; then
+  echo "ERROR: backend health check failed after retries" >&2
+  systemctl status kb --no-pager || true
+  journalctl -u kb -n 40 --no-pager || true
+  exit 1
+fi
 echo "==> deploy done"
