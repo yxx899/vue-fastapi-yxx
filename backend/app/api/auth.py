@@ -9,6 +9,7 @@ from app.database import get_db
 from app.models.entities import Tenant, User
 from app.schemas.auth import ChangePasswordIn, TenantLoginIn, TenantPolicyOut, UserOut
 from app.schemas.common import TokenOut
+from app.services.membership import is_member, membership_expires_at, sync_membership_locks
 from app.services.tenant_features import tenant_policy_payload
 
 router = APIRouter(prefix="/auth", tags=["租户认证"])
@@ -40,12 +41,22 @@ def tenant_login(body: TenantLoginIn, db: Session = Depends(get_db)):
         raise HTTPException(status_code=401, detail="用户名或密码错误")
     tenant = db.query(Tenant).filter(Tenant.id == user.tenant_id).first()
     _ensure_tenant_ok(tenant)
+    # 登录时同步锁定：超额用户在会员到期后无法登录；续费后自动恢复
+    sync_membership_locks(db, tenant)
+    db.commit()
+    db.refresh(user)
+    if getattr(user, "membership_locked", False):
+        raise HTTPException(
+            status_code=403,
+            detail="该账号因会员到期已锁定，请管理员续费会员后自动解锁（数据不会删除）",
+        )
     return _token_for_user(user, tenant)
 
 
 @router.get("/me", response_model=UserOut)
 def me(ctx: TenantUserContext = Depends(get_current_tenant_user)):
     policy = tenant_policy_payload(ctx.tenant)
+    exp = membership_expires_at(ctx.tenant)
     return UserOut(
         id=ctx.user.id,
         username=ctx.user.username,
@@ -54,6 +65,8 @@ def me(ctx: TenantUserContext = Depends(get_current_tenant_user)):
         tenant_id=ctx.tenant.id,
         tenant_name=ctx.tenant.name,
         tenant_policy=TenantPolicyOut(**policy),
+        is_member=is_member(ctx.tenant),
+        membership_expires_at=exp.isoformat() if exp else None,
     )
 
 

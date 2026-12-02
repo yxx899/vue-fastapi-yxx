@@ -1,5 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.core.deps import TenantUserContext, get_current_tenant_user, require_tenant_admin
@@ -8,8 +9,16 @@ from app.database import get_db
 from app.models.entities import Document, KBPermissionType, KnowledgeBase, KnowledgeBasePermission, UserRole
 from app.services.document_pipeline import delete_document_vectors
 from app.services.tenant_features import ensure_tenant_feature
-from app.services.tenant_limits import check_kb_quota, ensure_tenant_active
+from app.services.membership import check_kb_quota_with_membership, sync_membership_locks
+from app.services.tenant_limits import ensure_tenant_active
+
 router = APIRouter(prefix="/knowledge-bases", tags=["知识库"])
+
+
+def _like_pattern(keyword: str) -> str:
+    """模糊匹配模式；去掉通配符，避免用户输入破坏 LIKE。"""
+    safe = (keyword or "").strip().replace("%", "").replace("_", "")
+    return f"%{safe}%" if safe else "%"
 
 
 class KBIn(BaseModel):
@@ -25,6 +34,7 @@ class KBOut(BaseModel):
     is_public_in_tenant: bool
     is_active: bool
     can_manage: bool = False
+    membership_locked: bool = False
 
     model_config = {"from_attributes": True}
 
@@ -39,14 +49,57 @@ class PermissionIn(BaseModel):
 def list_kbs(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
+    q: str | None = Query(None, max_length=100, description="模糊搜索知识库名/描述或文件名"),
     ctx: TenantUserContext = Depends(get_current_tenant_user),
     db: Session = Depends(get_db),
 ):
     ensure_tenant_feature(ctx.tenant, "knowledge_base")
+    # 到期自动锁定超额数据；会员续费后自动解锁（不删数据）
+    sync_membership_locks(db, ctx.tenant)
+    db.commit()
     ids = list_accessible_kb_ids(db, ctx.user, include_inactive_for_admin=True)
-    q = db.query(KnowledgeBase).filter(KnowledgeBase.id.in_(ids))
-    total = q.count()
-    items = q.order_by(KnowledgeBase.id.desc()).offset((page - 1) * page_size).limit(page_size).all()
+    if not ids:
+        return {"total": 0, "items": [], "matched_docs": []}
+
+    query = db.query(KnowledgeBase).filter(KnowledgeBase.id.in_(ids))
+    keyword = (q or "").strip()
+    matched_docs: list[dict] = []
+
+    if keyword:
+        like = _like_pattern(keyword)
+        doc_rows = (
+            db.query(Document, KnowledgeBase)
+            .join(KnowledgeBase, KnowledgeBase.id == Document.kb_id)
+            .filter(
+                Document.tenant_id == ctx.tenant.id,
+                Document.kb_id.in_(ids),
+                Document.filename.like(like),
+            )
+            .order_by(Document.id.desc())
+            .limit(40)
+            .all()
+        )
+        matched_docs = [
+            {
+                "id": doc.id,
+                "filename": doc.filename,
+                "kb_id": kb.id,
+                "kb_name": kb.name,
+                "status": doc.status.value if hasattr(doc.status, "value") else str(doc.status),
+            }
+            for doc, kb in doc_rows
+        ]
+        kb_ids_from_docs = {doc.kb_id for doc, _ in doc_rows}
+        conds = [
+            KnowledgeBase.name.like(like),
+            KnowledgeBase.description.like(like),
+        ]
+        if kb_ids_from_docs:
+            conds.append(KnowledgeBase.id.in_(kb_ids_from_docs))
+        query = query.filter(or_(*conds))
+
+    total = query.count()
+    items = query.order_by(KnowledgeBase.id.desc()).offset((page - 1) * page_size).limit(page_size).all()
     out = []
     for kb in items:
         out.append(
@@ -57,16 +110,17 @@ def list_kbs(
                 is_public_in_tenant=kb.is_public_in_tenant,
                 is_active=kb.is_active,
                 can_manage=user_can_manage_kb(db, ctx.user, kb),
+                membership_locked=bool(getattr(kb, "membership_locked", False)),
             )
         )
-    return {"total": total, "items": out}
+    return {"total": total, "items": out, "matched_docs": matched_docs}
 
 
 @router.post("", response_model=KBOut)
 def create_kb(body: KBIn, ctx: TenantUserContext = Depends(require_tenant_admin), db: Session = Depends(get_db)):
     ensure_tenant_active(ctx.tenant)
     ensure_tenant_feature(ctx.tenant, "knowledge_base")
-    check_kb_quota(db, ctx.tenant)
+    check_kb_quota_with_membership(db, ctx.tenant)
     kb = KnowledgeBase(
         tenant_id=ctx.tenant.id,
         name=body.name,
@@ -83,6 +137,7 @@ def create_kb(body: KBIn, ctx: TenantUserContext = Depends(require_tenant_admin)
         is_public_in_tenant=kb.is_public_in_tenant,
         is_active=kb.is_active,
         can_manage=True,
+        membership_locked=bool(getattr(kb, "membership_locked", False)),
     )
 
 
@@ -108,6 +163,7 @@ def update_kb(
         is_public_in_tenant=kb.is_public_in_tenant,
         is_active=kb.is_active,
         can_manage=True,
+        membership_locked=bool(getattr(kb, "membership_locked", False)),
     )
 
 

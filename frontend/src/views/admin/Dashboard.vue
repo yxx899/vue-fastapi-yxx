@@ -61,6 +61,7 @@ const cards = computed(() => [
   { key: 'good', label: '好评', value: stats.value.feedback_good },
   { key: 'bad', label: '差评', value: stats.value.feedback_bad },
   { key: 'failed', label: '解析失败', value: stats.value.failed_documents },
+  { key: 'todos', label: '反馈待办', value: stats.value.feedback_todo_open },
 ])
 
 async function openDetail(item) {
@@ -124,6 +125,17 @@ async function openDetail(item) {
       dialogTitle.value = '差评记录'
       dialogLink.value = '/app/admin/audit?feedback=-1'
       await loadQaLogs({ feedback: -1 })
+    } else if (item.key === 'todos') {
+      dialogTitle.value = '待处理反馈'
+      dialogLink.value = '/app/admin/feedback-todos'
+      detailColumns.value = [
+        { prop: 'question', label: '问题', tooltip: true },
+        { prop: 'suggestion', label: '建议补充', tooltip: true },
+        { prop: 'username', label: '反馈人', width: 100 },
+        { prop: 'created_at', label: '时间', width: 180 },
+      ]
+      const { data } = await http.get('/feedback-todos', { params: { status: 'open', page: 1, page_size: 50 } })
+      detailRows.value = data.items
     }
   } finally {
     loading.value = false
@@ -137,8 +149,17 @@ async function loadQaLogs(params) {
     { prop: 'answer_preview', label: '回答摘要', tooltip: true },
     { prop: 'created_at', label: '时间', width: 180 },
   ]
-  const { data } = await http.get('/audit/logs', { params: { page: 1, page_size: 50, ...params } })
-  detailRows.value = data.items
+  try {
+    const { data } = await http.get('/audit/logs', { params: { page: 1, page_size: 50, ...params } })
+    detailRows.value = data.items
+  } catch (e) {
+    const { handleMembershipLimit } = await import('../../utils/membershipGate')
+    if (await handleMembershipLimit(e)) {
+      dialogVisible.value = false
+      return
+    }
+    throw e
+  }
 }
 
 function goManage() {

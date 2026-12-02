@@ -12,7 +12,13 @@ from app.database import get_db
 from app.models.entities import Document, DocumentStatus, KnowledgeBase
 from app.services.document_pipeline import delete_document_vectors, process_document
 from app.services.tenant_features import ensure_tenant_feature
-from app.services.tenant_limits import check_document_quota, check_file_size, ensure_tenant_active
+from app.services.membership import (
+    check_document_quota_with_membership,
+    check_file_size_with_membership,
+    ensure_doc_unlocked,
+    ensure_kb_unlocked,
+)
+from app.services.tenant_limits import ensure_tenant_active
 
 router = APIRouter(prefix="/documents", tags=["文档"])
 
@@ -50,6 +56,7 @@ def list_documents(
     return {
         "total": total,
         "can_manage": user_can_manage_kb(db, ctx.user, kb),
+        "membership_locked": bool(getattr(kb, "membership_locked", False)),
         "items": [
             {
                 "id": d.id,
@@ -58,7 +65,9 @@ def list_documents(
                 "file_size": d.file_size,
                 "status": d.status.value,
                 "error_message": d.error_message,
+                "parse_progress": int(getattr(d, "parse_progress", 0) or 0),
                 "uploader_id": d.uploader_id,
+                "membership_locked": bool(getattr(d, "membership_locked", False)),
                 "created_at": d.created_at.isoformat(),
             }
             for d in items
@@ -78,19 +87,39 @@ async def upload_document(
 ):
     ensure_tenant_active(ctx.tenant)
     ensure_tenant_feature(ctx.tenant, "document_upload")
-    check_document_quota(db, ctx.tenant)
     kb = db.query(KnowledgeBase).filter(KnowledgeBase.id == kb_id, KnowledgeBase.tenant_id == ctx.tenant.id).first()
     if not kb or not kb.is_active:
         raise HTTPException(status_code=404, detail="知识库不可用")
     if not user_can_manage_kb(db, ctx.user, kb):
         raise HTTPException(status_code=403, detail="需要管理权限才能上传")
+    check_document_quota_with_membership(db, ctx.tenant, kb_id)
 
-    ext = Path(file.filename or "").suffix.lower()
+    filename = (file.filename or "").strip()
+    ext = Path(filename).suffix.lower()
     if ext not in ALLOWED_EXT:
         raise HTTPException(status_code=400, detail="不支持的文件类型")
 
+    if filename:
+        # 租户内任意知识库已有同名文件则拒绝，并提示所在知识库
+        dup = (
+            db.query(Document, KnowledgeBase)
+            .join(KnowledgeBase, KnowledgeBase.id == Document.kb_id)
+            .filter(
+                Document.tenant_id == ctx.tenant.id,
+                Document.filename == filename,
+            )
+            .order_by(Document.id.asc())
+            .first()
+        )
+        if dup:
+            _, exist_kb = dup
+            raise HTTPException(
+                status_code=400,
+                detail=f"文件「{filename}」已在知识库「{exist_kb.name}」中存在，无法重复上传",
+            )
+
     content = await file.read()
-    check_file_size(ctx.tenant, len(content))
+    check_file_size_with_membership(ctx.tenant, len(content))
 
     _ensure_upload_dir()
     safe_name = f"{uuid.uuid4().hex}{ext}"
@@ -103,10 +132,11 @@ async def upload_document(
         tenant_id=ctx.tenant.id,
         kb_id=kb_id,
         uploader_id=ctx.user.id,
-        filename=file.filename or safe_name,
+        filename=filename or safe_name,
         file_path=str(file_path),
         file_size=len(content),
         status=DocumentStatus.PENDING,
+        parse_progress=0,
         chunk_size=chunk_size or settings.chunk_size,
         chunk_overlap=chunk_overlap or settings.chunk_overlap,
     )
@@ -135,11 +165,13 @@ async def replace_document(
     kb = db.query(KnowledgeBase).filter(KnowledgeBase.id == doc.kb_id).first()
     if not kb or not user_can_manage_kb(db, ctx.user, kb):
         raise HTTPException(status_code=403, detail="需要管理权限")
+    ensure_kb_unlocked(kb)
+    ensure_doc_unlocked(doc)
     ext = Path(file.filename or "").suffix.lower()
     if ext not in ALLOWED_EXT:
         raise HTTPException(status_code=400, detail="不支持的文件类型")
     content = await file.read()
-    check_file_size(ctx.tenant, len(content))
+    check_file_size_with_membership(ctx.tenant, len(content))
     if os.path.isfile(doc.file_path):
         os.remove(doc.file_path)
     safe_name = f"{uuid.uuid4().hex}{ext}"
@@ -153,6 +185,7 @@ async def replace_document(
     doc.file_size = len(content)
     doc.status = DocumentStatus.PENDING
     doc.error_message = None
+    doc.parse_progress = 0
     doc.chunk_size = chunk_size or settings.chunk_size
     doc.chunk_overlap = chunk_overlap or settings.chunk_overlap
     db.commit()
@@ -194,8 +227,11 @@ def reparse_document(
 
     if not kb or not (user_can_manage_kb(db, ctx.user, kb) or ctx.user.role == UserRole.TENANT_ADMIN):
         raise HTTPException(status_code=403, detail="无权限")
+    ensure_kb_unlocked(kb)
+    ensure_doc_unlocked(doc)
     doc.status = DocumentStatus.PENDING
     doc.error_message = None
+    doc.parse_progress = 0
     db.commit()
     background_tasks.add_task(_process_document_task, doc.id)
     return {"message": "已重新触发解析"}

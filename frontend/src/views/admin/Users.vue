@@ -22,6 +22,12 @@
       <el-table-column label="启用" width="80">
         <template #default="{ row }">{{ row.is_active ? '是' : '否' }}</template>
       </el-table-column>
+      <el-table-column label="会员锁定" width="100">
+        <template #default="{ row }">
+          <el-tag v-if="row.membership_locked" size="small" type="danger">已锁定</el-tag>
+          <span v-else>否</span>
+        </template>
+      </el-table-column>
       <el-table-column label="操作" width="220">
         <template #default="{ row }">
           <el-button link @click="openEdit(row)">编辑</el-button>
@@ -69,6 +75,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { UserFilled } from '@element-plus/icons-vue'
 import PageBanner from '../../components/PageBanner.vue'
 import http, { formatApiError } from '../../api/http'
+import { handleMembershipLimit } from '../../utils/membershipGate'
 
 const items = ref([])
 const total = ref(0)
@@ -181,6 +188,7 @@ async function save() {
     ElMessage.success('已保存')
     load()
   } catch (e) {
+    if (await handleMembershipLimit(e)) return
     ElMessage.error(formatApiError(e, '保存失败'))
   }
 }

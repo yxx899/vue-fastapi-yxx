@@ -12,9 +12,11 @@ from app.core.deps import TenantUserContext, get_current_tenant_user
 from app.core.permissions import list_accessible_kb_ids
 from app.database import get_db
 from app.models.entities import ChatMessage, ChatSession, KnowledgeBase, QALog
+from app.services.feedback_todos import upsert_todo_from_feedback
 from app.services.message_sanitize import strip_legacy_qwen_notice
 from app.services.rag import sources_to_json, stream_demo_answer
 from app.services.rag_graph import run_rag_stream
+from app.services.membership import require_member
 from app.services.tenant_features import ensure_tenant_feature
 from app.services.tenant_limits import ensure_tenant_active
 
@@ -89,6 +91,11 @@ def _validate_kb_ids(db: Session, ctx: TenantUserContext, kb_ids: list[int]) -> 
         kb = db.query(KnowledgeBase).filter(KnowledgeBase.id == kid).first()
         if not kb or not kb.is_active:
             raise HTTPException(status_code=400, detail=f"知识库 {kid} 不可用")
+        if getattr(kb, "membership_locked", False):
+            raise HTTPException(
+                status_code=403,
+                detail=f"知识库「{kb.name}」因会员到期已锁定，续费后自动解锁（数据不会删除）",
+            )
     return kb_ids
 
 
@@ -195,6 +202,7 @@ def my_qa_history(
 ):
     """当前登录用户自己的历史问答（可按关键词搜问题/回答）。"""
     ensure_tenant_feature(ctx.tenant, "chat")
+    require_member(ctx.tenant, feature="历史问答")
     q = (
         db.query(ChatMessage)
         .join(ChatSession, ChatMessage.session_id == ChatSession.id)
@@ -519,6 +527,7 @@ def message_feedback(
         reason = None
     msg.feedback = body.feedback
     msg.feedback_reason = reason
+    log = None
     if msg.role == "assistant":
         prev_user = (
             db.query(ChatMessage)
@@ -540,5 +549,15 @@ def message_feedback(
             if log:
                 log.feedback = body.feedback
                 log.feedback_reason = reason
+        upsert_todo_from_feedback(
+            db,
+            tenant_id=ctx.tenant.id,
+            user=ctx.user,
+            message=msg,
+            session=session,
+            feedback=body.feedback,
+            reason=reason,
+            qa_log=log,
+        )
     db.commit()
     return {"message": "感谢反馈", "feedback": body.feedback, "feedback_reason": reason}

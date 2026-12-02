@@ -22,6 +22,8 @@ const routes = [
       { path: 'admin/audit', component: () => import('../views/admin/Audit.vue') },
       { path: 'admin/dashboard', component: () => import('../views/admin/Dashboard.vue') },
       { path: 'admin/failed-docs', component: () => import('../views/admin/FailedDocs.vue') },
+      { path: 'admin/feedback-todos', component: () => import('../views/admin/FeedbackTodos.vue') },
+      { path: 'admin/membership', component: () => import('../views/admin/Membership.vue') },
       { path: 'profile', component: () => import('../views/Profile.vue') },
     ],
   },

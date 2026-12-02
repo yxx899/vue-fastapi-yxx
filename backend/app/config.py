@@ -42,5 +42,13 @@ class Settings(BaseSettings):
     rag_cross_session_turns: int = 4
     rag_cross_session_enabled: bool = True
 
+    # 微信支付（Native 扫码）— 收款到商户号绑定的微信/银行卡
+    wechat_app_id: str = ""
+    wechat_mch_id: str = ""
+    wechat_api_key: str = ""
+    wechat_notify_url: str = ""
+    # 无营业执照/商户号时：开启演示支付（不真实扣款，流程可演示）
+    membership_demo_pay: bool = True
+
 
 settings = Settings()

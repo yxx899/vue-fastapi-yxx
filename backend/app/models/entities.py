@@ -33,6 +33,12 @@ class DocumentStatus(str, enum.Enum):
     FAILED = "failed"
 
 
+class FeedbackTodoStatus(str, enum.Enum):
+    OPEN = "open"
+    DONE = "done"
+    DISMISSED = "dismissed"
+
+
 class Tenant(Base):
     __tablename__ = "tenants"
 
@@ -46,6 +52,8 @@ class Tenant(Base):
     max_users: Mapped[int] = mapped_column(Integer, default=100)
     features_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime)
+    # 会员到期（与平台租户 expires_at 分开，避免会员过期整租户无法登录）
+    membership_expires_at: Mapped[datetime | None] = mapped_column(DateTime)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
@@ -88,6 +96,9 @@ class User(Base):
     display_name: Mapped[str | None] = mapped_column(String(100))
     role: Mapped[UserRole] = mapped_column(Enum(UserRole), default=UserRole.EMPLOYEE)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    membership_locked: Mapped[bool] = mapped_column(Boolean, default=False)
+    checkin_count: Mapped[int] = mapped_column(Integer, default=0)
+    last_checkin_date: Mapped[str | None] = mapped_column(String(20))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
     tenant: Mapped["Tenant"] = relationship(back_populates="users")
@@ -103,6 +114,8 @@ class KnowledgeBase(Base):
     description: Mapped[str | None] = mapped_column(Text)
     is_public_in_tenant: Mapped[bool] = mapped_column(Boolean, default=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    # 会员到期后超额锁定（不删数据，续费后解锁）
+    membership_locked: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
     tenant: Mapped["Tenant"] = relationship(back_populates="knowledge_bases")
@@ -132,8 +145,10 @@ class Document(Base):
     file_size: Mapped[int] = mapped_column(BigInteger, default=0)
     status: Mapped[DocumentStatus] = mapped_column(Enum(DocumentStatus), default=DocumentStatus.PENDING)
     error_message: Mapped[str | None] = mapped_column(Text)
+    parse_progress: Mapped[int] = mapped_column(Integer, default=0)
     chunk_size: Mapped[int | None] = mapped_column(Integer)
     chunk_overlap: Mapped[int | None] = mapped_column(Integer)
+    membership_locked: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
@@ -192,3 +207,60 @@ class QALog(Base):
     feedback: Mapped[int | None] = mapped_column(Integer)
     feedback_reason: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class MembershipOrderStatus(str, enum.Enum):
+    PENDING = "pending"
+    PAID = "paid"
+    CLOSED = "closed"
+    REFUNDED = "refunded"
+
+
+class MembershipOrder(Base):
+    """会员充值订单（微信 Native 扫码支付）。"""
+
+    __tablename__ = "membership_orders"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), nullable=False, index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    out_trade_no: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    plan_code: Mapped[str] = mapped_column(String(40), nullable=False)
+    plan_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    amount_fen: Mapped[int] = mapped_column(Integer, nullable=False)
+    days: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[MembershipOrderStatus] = mapped_column(
+        Enum(MembershipOrderStatus), default=MembershipOrderStatus.PENDING, index=True
+    )
+    code_url: Mapped[str | None] = mapped_column(String(500))
+    transaction_id: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    paid_at: Mapped[datetime | None] = mapped_column(DateTime)
+    refund_fen: Mapped[int | None] = mapped_column(Integer)
+    refund_reason: Mapped[str | None] = mapped_column(String(200))
+    refunded_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+
+class FeedbackTodo(Base):
+    """员工差评/报错后生成的管理员待办：提示该补什么文档。"""
+
+    __tablename__ = "feedback_todos"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), nullable=False, index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    message_id: Mapped[int | None] = mapped_column(Integer, index=True)
+    qa_log_id: Mapped[int | None] = mapped_column(Integer)
+    question: Mapped[str] = mapped_column(Text, nullable=False)
+    answer_preview: Mapped[str | None] = mapped_column(Text)
+    feedback: Mapped[int] = mapped_column(Integer, nullable=False, default=-1)
+    feedback_reason: Mapped[str | None] = mapped_column(Text)
+    kb_ids: Mapped[str] = mapped_column(String(500), default="")
+    kb_names: Mapped[str | None] = mapped_column(String(500))
+    suggestion: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[FeedbackTodoStatus] = mapped_column(
+        Enum(FeedbackTodoStatus), default=FeedbackTodoStatus.OPEN, index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime)
+    resolved_by: Mapped[int | None] = mapped_column(Integer)

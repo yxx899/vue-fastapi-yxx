@@ -85,14 +85,16 @@
 
 <script setup>
 import { onMounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Document } from '@element-plus/icons-vue'
 import PageBanner from '../../components/PageBanner.vue'
 import http, { formatApiError } from '../../api/http'
 import { featureEnabled } from '../../constants/tenantFeatures'
+import { handleMembershipLimit } from '../../utils/membershipGate'
 
 const route = useRoute()
+const router = useRouter()
 const items = ref([])
 const total = ref(0)
 const page = ref(1)
@@ -155,9 +157,17 @@ function batchDeleteParams() {
 }
 
 async function load() {
-  const { data } = await http.get('/audit/logs', { params: listParams() })
-  items.value = data.items
-  total.value = data.total
+  try {
+    const { data } = await http.get('/audit/logs', { params: listParams() })
+    items.value = data.items
+    total.value = data.total
+  } catch (e) {
+    if (await handleMembershipLimit(e)) {
+      router.replace('/app/admin/dashboard')
+      return
+    }
+    ElMessage.error(formatApiError(e, '加载失败'))
+  }
 }
 
 async function deleteLogApi(id) {

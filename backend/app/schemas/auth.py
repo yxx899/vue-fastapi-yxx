@@ -34,5 +34,7 @@ class UserOut(BaseModel):
     tenant_id: int
     tenant_name: str
     tenant_policy: TenantPolicyOut | None = None
+    is_member: bool = False
+    membership_expires_at: str | None = None
 
     model_config = {"from_attributes": True}

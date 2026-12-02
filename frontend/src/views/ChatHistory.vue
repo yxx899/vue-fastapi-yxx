@@ -85,6 +85,7 @@ import { Clock } from '@element-plus/icons-vue'
 import PageBanner from '../components/PageBanner.vue'
 import http, { formatApiError } from '../api/http'
 import { ElMessage } from 'element-plus'
+import { handleMembershipLimit } from '../utils/membershipGate'
 
 const router = useRouter()
 const loading = ref(false)
@@ -115,6 +116,10 @@ async function load() {
     items.value = data.items || []
     total.value = data.total || 0
   } catch (e) {
+    if (await handleMembershipLimit(e)) {
+      router.replace('/app/chat')
+      return
+    }
     ElMessage.error(formatApiError(e, '加载失败'))
   } finally {
     loading.value = false

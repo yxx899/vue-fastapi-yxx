@@ -215,7 +215,15 @@ import { Collection, MoreFilled, Plus } from '@element-plus/icons-vue'
 import http, { formatApiError } from '../api/http'
 
 const route = useRoute()
-const BAD_REASON_TAGS = ['答非所问', '信息不准确', '内容不完整', '没有依据/引用不准', '过时或与制度不符', '其他']
+const BAD_REASON_TAGS = [
+  '知识库缺少相关文档',
+  '答非所问',
+  '信息不准确',
+  '内容不完整',
+  '没有依据/引用不准',
+  '过时或与制度不符',
+  '其他',
+]
 const badDialogVisible = ref(false)
 const badSelectedTags = ref([])
 const badReasonExtra = ref('')
@@ -357,7 +365,7 @@ async function submitBadFeedback() {
     m.feedback = -1
     m.feedback_reason = reason
     badDialogVisible.value = false
-    ElMessage.success('已记录问题，感谢反馈')
+    ElMessage.success('已记录问题，并已生成管理员待办（提示补文档）')
   } catch (e) {
     ElMessage.error(formatApiError(e, '提交失败'))
   } finally {

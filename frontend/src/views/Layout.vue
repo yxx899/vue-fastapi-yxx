@@ -17,7 +17,7 @@
           <p class="sidebar-brand__sub">企业内部文档与问答</p>
         </div>
       </div>
-      <el-menu router :default-active="$route.path" class="sidebar-menu">
+      <el-menu :default-active="menuActive" class="sidebar-menu" @select="onMenuSelect">
         <el-menu-item v-if="feat('chat')" index="/app/chat">
           <el-icon><ChatDotRound /></el-icon>
           <span>AI 问答</span>
@@ -52,6 +52,15 @@
             <el-icon><WarningFilled /></el-icon>
             <span>解析失败</span>
           </el-menu-item>
+          <el-menu-item index="/app/admin/feedback-todos">
+            <el-icon><List /></el-icon>
+            <span>反馈待办</span>
+            <span v-if="todoOpenCount > 0" class="nav-badge">{{ todoOpenCount > 99 ? '99+' : todoOpenCount }}</span>
+          </el-menu-item>
+          <el-menu-item index="/app/admin/membership">
+            <el-icon><Trophy /></el-icon>
+            <span>成为会员</span>
+          </el-menu-item>
           <el-menu-item v-if="feat('audit')" index="/app/admin/audit">
             <el-icon><Document /></el-icon>
             <span>问答审计</span>
@@ -85,8 +94,8 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import {
   ChatDotRound,
   Clock,
@@ -97,18 +106,35 @@ import {
   OfficeBuilding,
   WarningFilled,
   Document,
+  List,
+  Trophy,
 } from '@element-plus/icons-vue'
 import http, { clearAuth } from '../api/http'
 import { featureEnabled } from '../constants/tenantFeatures'
 import { confirmLogout } from '../utils/confirmLogout'
+import { tipMemberOnlyFeature } from '../utils/membershipGate'
+
+const MEMBER_ONLY_PATHS = ['/app/history', '/app/admin/audit']
 
 const router = useRouter()
+const route = useRoute()
 const me = ref(null)
+const todoOpenCount = ref(0)
 
 const policy = computed(() => me.value?.tenant_policy)
+const isMember = computed(() => !!me.value?.is_member)
+const menuActive = computed(() => route.path)
 
 function feat(key) {
   return featureEnabled(policy.value, key)
+}
+
+function onMenuSelect(index) {
+  if (MEMBER_ONLY_PATHS.includes(index) && !isMember.value) {
+    tipMemberOnlyFeature()
+    return
+  }
+  if (index !== route.path) router.push(index)
 }
 
 const policyHint = computed(() => {
@@ -119,9 +145,55 @@ const policyHint = computed(() => {
   return ''
 })
 
-onMounted(async () => {
+async function loadTodoBadge() {
+  if (me.value?.role !== 'tenant_admin') {
+    todoOpenCount.value = 0
+    return
+  }
+  try {
+    const { data } = await http.get('/feedback-todos/summary')
+    todoOpenCount.value = data.open_count || 0
+  } catch {
+    todoOpenCount.value = 0
+  }
+}
+
+function onTodosChanged(e) {
+  const n = e?.detail?.open_count
+  if (typeof n === 'number') {
+    todoOpenCount.value = n
+    return
+  }
+  loadTodoBadge()
+}
+
+async function loadMe() {
   const { data } = await http.get('/auth/me')
   me.value = data
+}
+
+watch(
+  () => route.path,
+  async (path, prev) => {
+    if (path.startsWith('/app/admin/feedback-todos') || path.startsWith('/app/chat')) {
+      loadTodoBadge()
+    }
+    // 从会员页返回时刷新会员状态，以便菜单显隐即时更新
+    if (prev && String(prev).startsWith('/app/admin/membership') && !path.startsWith('/app/admin/membership')) {
+      await loadMe()
+      await loadTodoBadge()
+    }
+  },
+)
+
+onMounted(async () => {
+  await loadMe()
+  await loadTodoBadge()
+  window.addEventListener('feedback-todos-changed', onTodosChanged)
+})
+
+onUnmounted(() => {
+  window.removeEventListener('feedback-todos-changed', onTodosChanged)
 })
 
 async function logout() {
@@ -130,3 +202,18 @@ async function logout() {
   router.push('/login')
 }
 </script>
+
+<style scoped>
+.nav-badge {
+  margin-left: 8px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #f59e0b;
+  color: #fff;
+  font-size: 11px;
+  line-height: 18px;
+  text-align: center;
+}
+</style>

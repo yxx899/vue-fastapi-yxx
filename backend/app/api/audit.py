@@ -8,11 +8,16 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.core.deps import PlatformContext, TenantUserContext, get_current_tenant_user, get_platform_admin, require_admin_feature
+from app.services.membership import require_member
 from app.services.tenant_features import ensure_tenant_feature
 from app.database import get_db
 from app.models.entities import ChatMessage, Document, DocumentStatus, KnowledgeBase, QALog, User
 
 router = APIRouter(prefix="/audit", tags=["审计与统计"])
+
+
+def _require_audit_member(ctx: TenantUserContext) -> None:
+    require_member(ctx.tenant, feature="问答审计")
 
 
 def _qa_logs_query(
@@ -52,6 +57,7 @@ def qa_logs(
     ctx: TenantUserContext = Depends(require_admin_feature("audit")),
     db: Session = Depends(get_db),
 ):
+    _require_audit_member(ctx)
     q = _qa_logs_query(
         db,
         ctx.tenant.id,
@@ -85,6 +91,7 @@ def qa_logs(
 
 @router.get("/logs/export")
 def export_logs(ctx: TenantUserContext = Depends(require_admin_feature("audit")), db: Session = Depends(get_db)):
+    _require_audit_member(ctx)
     ensure_tenant_feature(ctx.tenant, "audit_export")
     items = db.query(QALog).filter(QALog.tenant_id == ctx.tenant.id).order_by(QALog.id.desc()).limit(5000).all()
     buf = io.StringIO()
@@ -147,6 +154,7 @@ def delete_qa_logs_batch(
     db: Session = Depends(get_db),
 ):
     """按与列表相同的筛选条件批量删除（一键删除）。"""
+    _require_audit_member(ctx)
     deleted = _delete_qa_logs_batch(
         db,
         ctx.tenant.id,
@@ -240,6 +248,7 @@ def delete_qa_log(
     ctx: TenantUserContext = Depends(require_admin_feature("audit")),
     db: Session = Depends(get_db),
 ):
+    _require_audit_member(ctx)
     _delete_qa_log_row(log_id, ctx, db)
     return {"message": "已删除"}
 
@@ -251,6 +260,7 @@ def delete_qa_log_post(
     db: Session = Depends(get_db),
 ):
     """部分环境对 DELETE 支持不佳时的备用接口。"""
+    _require_audit_member(ctx)
     _delete_qa_log_row(log_id, ctx, db)
     return {"message": "已删除"}
 
@@ -266,6 +276,13 @@ def tenant_dashboard(ctx: TenantUserContext = Depends(require_admin_feature("sta
     good = db.query(QALog).filter(QALog.tenant_id == tid, QALog.feedback == 1).count()
     bad = db.query(QALog).filter(QALog.tenant_id == tid, QALog.feedback == -1).count()
     failed_docs = db.query(Document).filter(Document.tenant_id == tid, Document.status == DocumentStatus.FAILED).count()
+    from app.models.entities import FeedbackTodo, FeedbackTodoStatus
+
+    feedback_todo_open = (
+        db.query(FeedbackTodo)
+        .filter(FeedbackTodo.tenant_id == tid, FeedbackTodo.status == FeedbackTodoStatus.OPEN)
+        .count()
+    )
     return {
         "kb_count": kb_count,
         "doc_count": doc_count,
@@ -274,4 +291,5 @@ def tenant_dashboard(ctx: TenantUserContext = Depends(require_admin_feature("sta
         "feedback_good": good,
         "feedback_bad": bad,
         "failed_documents": failed_docs,
+        "feedback_todo_open": feedback_todo_open,
     }

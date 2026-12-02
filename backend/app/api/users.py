@@ -6,7 +6,7 @@ from app.core.deps import TenantUserContext, require_admin_feature, require_tena
 from app.core.security import hash_password
 from app.database import get_db
 from app.models.entities import Department, User, UserRole
-from app.services.tenant_limits import check_user_quota
+from app.services.membership import check_user_quota_with_membership
 
 router = APIRouter(prefix="/users", tags=["用户"])
 
@@ -33,6 +33,7 @@ class UserItemOut(BaseModel):
     role: str
     department_id: int | None
     is_active: bool
+    membership_locked: bool = False
 
     model_config = {"from_attributes": True}
 
@@ -57,6 +58,7 @@ def list_users(
                 role=u.role.value,
                 department_id=u.department_id,
                 is_active=u.is_active,
+                membership_locked=bool(getattr(u, "membership_locked", False)),
             )
             for u in items
         ],
@@ -69,7 +71,7 @@ def create_user(
     ctx: TenantUserContext = Depends(require_admin_feature("user_management")),
     db: Session = Depends(get_db),
 ):
-    check_user_quota(db, ctx.tenant)
+    check_user_quota_with_membership(db, ctx.tenant)
     exists = (
         db.query(User)
         .filter(User.tenant_id == ctx.tenant.id, User.username == body.username)
@@ -103,6 +105,7 @@ def create_user(
         role=user.role.value,
         department_id=user.department_id,
         is_active=user.is_active,
+        membership_locked=bool(getattr(user, "membership_locked", False)),
     )
 
 
@@ -136,6 +139,7 @@ def update_user(
         role=user.role.value,
         department_id=user.department_id,
         is_active=user.is_active,
+        membership_locked=bool(getattr(user, "membership_locked", False)),
     )
 
 
